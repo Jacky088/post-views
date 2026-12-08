@@ -393,6 +393,12 @@ class PostViews_Admin {
 			return;
 		}
 
+		$post_id = get_the_ID();
+		$cap     = apply_filters( 'postviews_edit_meta_capability', 'edit_post', $post_id ? (int) $post_id : 0 );
+		if ( $post_id && ! current_user_can( $cap, $post_id ) ) {
+			return;
+		}
+
 		$types = PostViews_Options::get( 'enabled_post_types', array( 'post', 'page' ) );
 		foreach ( (array) $types as $type ) {
 			add_meta_box(
@@ -483,7 +489,8 @@ class PostViews_Admin {
 			return;
 		}
 
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
+		$cap = apply_filters( 'postviews_edit_meta_capability', 'edit_post', $post_id );
+		if ( ! current_user_can( $cap, $post_id ) ) {
 			return;
 		}
 
@@ -764,6 +771,7 @@ class PostViews_Admin {
 					<?php endif; ?>
 				</div>
 			</div>
+			<hr class="wp-header-end" />
 
 			<!-- Notices -->
 			<?php if ( isset( $_GET['seeded_stats'] ) ) : ?>

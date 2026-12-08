@@ -108,7 +108,6 @@ class PostViews_Options {
 				'stroke-linecap'  => true,
 				'stroke-linejoin' => true,
 				'xmlns'           => true,
-				'style'           => true,
 			);
 			$tags['path'] = array(
 				'd'               => true,
@@ -172,6 +171,7 @@ class PostViews_Options {
 			'dwell_time'              => 0, // Minimum dwell time in seconds before counting (0 = immediate).
 			'scroll_depth'            => 0, // Minimum scroll depth percentage before counting (0 = immediate).
 			'exclude_bots'            => 0,
+			'trust_proxy_headers'     => 0,
 			'api_transport'           => 'rest', // 'rest' = REST API, 'ajax' = admin-ajax.php
 			'enable_buffer'           => 0, // 0 = direct write, 1 = object-cache buffer pool
 			'buffer_threshold'        => 50, // Batch flush threshold

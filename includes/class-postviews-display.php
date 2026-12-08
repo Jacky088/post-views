@@ -15,6 +15,13 @@ defined( 'ABSPATH' ) || exit;
 class PostViews_Display {
 
 	/**
+	 * Post meta key storing the pre-computed word count.
+	 *
+	 * @var string
+	 */
+	const WORD_COUNT_META_KEY = '_postviews_word_count';
+
+	/**
 	 * Flag to prevent recursion when reading raw post meta.
 	 *
 	 * @var bool
@@ -32,6 +39,7 @@ class PostViews_Display {
 		add_action( 'wp_enqueue_scripts', array( __CLASS__, 'enqueue_styles' ) );
 		add_filter( 'the_content', array( __CLASS__, 'append_to_content' ) );
 		add_filter( 'get_post_metadata', array( __CLASS__, 'filter_get_post_metadata' ), 10, 4 );
+		add_action( 'save_post', array( __CLASS__, 'update_word_count_meta' ), 10, 2 );
 
 		// JustNews renders kuaixun detail pages through the_excerpt() rather
 		// than the_content(), and the the_excerpt path proved unreliable on the
@@ -270,8 +278,8 @@ class PostViews_Display {
 			return $value;
 		}
 
-		// Never filter in WordPress Admin or when saving.
-		if ( is_admin() ) {
+		// Never filter in WordPress Admin, cron tasks, or REST API responses.
+		if ( is_admin() || ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() ) ) {
 			return $value;
 		}
 
@@ -379,10 +387,21 @@ class PostViews_Display {
 		// wp_kses_post() at render, not just at save: the option row can also be
 		// written by PostViews_Options::save() or a direct update_option(),
 		// neither of which runs the settings screen's sanitize callback.
+		// Cache per-template kses output within the request to avoid re-parsing
+		// identical HTML across listing loops.
+		static $kses_cache = array();
+		$cache_key         = md5( $template );
+		if ( ! isset( $kses_cache[ $cache_key ] ) ) {
+			if ( count( $kses_cache ) >= 50 ) {
+				$kses_cache = array();
+			}
+			$kses_cache[ $cache_key ] = PostViews_Options::kses( $template );
+		}
+
 		return str_replace(
 			array( '%VIEW_COUNT%', '%VIEW_COUNT_ROUNDED%', '%READ_TIME%', '%WORD_COUNT%' ),
 			array( number_format_i18n( $post_views ), self::round_number( $post_views ), $read_time_str, $words_str ),
-			PostViews_Options::kses( $template )
+			$kses_cache[ $cache_key ]
 		);
 	}
 
@@ -553,6 +572,49 @@ class PostViews_Display {
 	}
 
 	/**
+	 * Count CJK characters and Latin alphabetic words in post content.
+	 *
+	 * @param string $raw_content Raw post content.
+	 * @return int
+	 */
+	public static function compute_word_count( $raw_content ) {
+		$content = strip_shortcodes( (string) $raw_content );
+		$content = wp_strip_all_tags( $content );
+
+		// Count CJK characters.
+		$cjk_count = (int) preg_match_all( '/[\x{4e00}-\x{9fa5}]/u', $content, $matches );
+		// Strip CJK to count Latin words cleanly.
+		$non_cjk     = preg_replace( '/[\x{4e00}-\x{9fa5}]/u', ' ', $content );
+		$latin_count = str_word_count( (string) $non_cjk );
+
+		return (int) ( $cjk_count + $latin_count );
+	}
+
+	/**
+	 * Pre-compute and cache word count when a post is saved.
+	 *
+	 * @param int          $post_id Post ID.
+	 * @param WP_Post|null $post    Post object.
+	 * @return void
+	 */
+	public static function update_word_count_meta( $post_id, $post = null ) {
+		if ( wp_is_post_revision( $post_id ) || ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) ) {
+			return;
+		}
+
+		if ( ! $post instanceof WP_Post ) {
+			$post = get_post( $post_id );
+		}
+
+		if ( ! $post instanceof WP_Post ) {
+			return;
+		}
+
+		$words = self::compute_word_count( $post->post_content );
+		update_post_meta( $post_id, self::WORD_COUNT_META_KEY, $words );
+	}
+
+	/**
 	 * Calculate word count and estimated reading time for a post.
 	 *
 	 * Supports both CJK characters and Latin alphabetic words.
@@ -561,24 +623,32 @@ class PostViews_Display {
 	 * @return array Array with 'words' count and estimated 'minutes'.
 	 */
 	public static function get_reading_stats( $post_id ) {
-		$post = get_post( $post_id );
-		if ( ! $post ) {
+		$post_id = (int) $post_id;
+		if ( $post_id <= 0 ) {
 			return array(
 				'words'   => 0,
 				'minutes' => 1,
 			);
 		}
 
-		$content = strip_shortcodes( $post->post_content );
-		$content = wp_strip_all_tags( $content );
+		$cached_words = get_post_meta( $post_id, self::WORD_COUNT_META_KEY, true );
+		if ( '' !== $cached_words && is_numeric( $cached_words ) ) {
+			$total_words = max( 0, (int) $cached_words );
+		} else {
+			$post = get_post( $post_id );
+			if ( ! $post ) {
+				return array(
+					'words'   => 0,
+					'minutes' => 1,
+				);
+			}
 
-		// Count CJK characters.
-		$cjk_count = preg_match_all( '/[\x{4e00}-\x{9fa5}]/u', $content, $matches );
-		// Strip CJK to count Latin words cleanly.
-		$non_cjk     = preg_replace( '/[\x{4e00}-\x{9fa5}]/u', ' ', $content );
-		$latin_count = str_word_count( $non_cjk );
+			$total_words = self::compute_word_count( $post->post_content );
+			if ( ! wp_is_post_revision( $post ) ) {
+				update_post_meta( $post_id, self::WORD_COUNT_META_KEY, $total_words );
+			}
+		}
 
-		$total_words = (int) ( $cjk_count + $latin_count );
 		// Average reading speed configurable in settings (default: 300 words per minute).
 		$wpm     = PostViews_Options::get_int( 'words_per_minute', 300 );
 		$wpm     = $wpm > 0 ? $wpm : 300;

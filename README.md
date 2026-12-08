@@ -1,4 +1,4 @@
-# Post Views (v2.1.1)
+# Post Views (v2.1.2)
 
 一款轻量、高颜值、高性能的 WordPress 文章浏览量统计与热门排行榜插件。
 

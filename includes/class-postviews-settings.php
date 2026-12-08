@@ -191,7 +191,7 @@ class PostViews_Settings {
 			$current['global_multiplier'] = max( 0.1, min( 100.0, (float) $input['global_multiplier'] ) );
 		}
 
-		foreach ( array( 'exclude_bots', 'use_ajax', 'display_kuaixun_views' ) as $key ) {
+		foreach ( array( 'exclude_bots', 'trust_proxy_headers', 'use_ajax', 'display_kuaixun_views' ) as $key ) {
 			if ( isset( $input[ $key ] ) ) {
 				$current[ $key ] = empty( $input[ $key ] ) ? 0 : 1;
 			}
@@ -345,6 +345,7 @@ class PostViews_Settings {
 					</a>
 				</div>
 			</div>
+			<hr class="wp-header-end" />
 
 			<!-- Notices (Action-specific notices; settings-updated handled natively by WP settings_errors) -->
 			<?php if ( isset( $_GET['flushed_buffer'] ) ) : ?>
@@ -790,6 +791,13 @@ class PostViews_Settings {
 								<th scope="row"><label for="views-exclude_bots"><?php esc_html_e( '排除爬虫机器人：', 'post-views' ); ?></label></th>
 								<td>
 									<?php self::select( 'exclude_bots', array( 1 => __( '是（自动识别主流搜索引擎与爬虫 User-Agent）', 'post-views' ), 0 => __( '否', 'post-views' ) ) ); ?>
+								</td>
+							</tr>
+							<tr>
+								<th scope="row"><label for="views-trust_proxy_headers"><?php esc_html_e( '限流信任代理 IP 头：', 'post-views' ); ?></label></th>
+								<td>
+									<?php self::select( 'trust_proxy_headers', array( 0 => __( '否（仅使用 REMOTE_ADDR，防请求头伪造，推荐）', 'post-views' ), 1 => __( '是（读取 CF-Connecting-IP / X-Forwarded-For 等代理头）', 'post-views' ) ) ); ?>
+									<p class="description"><?php esc_html_e( '仅当站点位于 Cloudflare 或 Nginx 反向代理之后且已配置透传真实 IP 时开启；直连服务器开启可能被伪造请求头绕过限流。', 'post-views' ); ?></p>
 								</td>
 							</tr>
 						</table>

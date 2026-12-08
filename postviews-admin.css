@@ -719,6 +719,73 @@ select.pv-select:focus {
 	line-height: 1.6;
 }
 
+/* WordPress Notices inside Post Views Admin */
+.pv-admin-wrap .notice {
+	position: relative;
+	margin: 0 0 18px 0 !important;
+	padding: 12px 44px 12px 16px;
+	border: 1px solid #e2e8f0;
+	border-left-width: 4px;
+	border-radius: 10px;
+	background: #ffffff;
+	box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+	animation: pvNoticeSlideIn 0.22s ease-out;
+}
+.pv-admin-wrap .notice p {
+	margin: 0;
+	padding: 0;
+	font-size: 13.5px;
+	font-weight: 500;
+	line-height: 1.5;
+}
+.pv-admin-wrap .notice-success {
+	background: #f0fdf4;
+	border-color: #bbf7d0;
+	border-left-color: #16a34a;
+	color: #166534;
+}
+.pv-admin-wrap .notice-info {
+	background: #eff6ff;
+	border-color: #bfdbfe;
+	border-left-color: #2563eb;
+	color: #1e40af;
+}
+.pv-admin-wrap .notice-warning {
+	background: #fefce8;
+	border-color: #fde68a;
+	border-left-color: #d97706;
+	color: #92400e;
+}
+.pv-admin-wrap .notice-error {
+	background: #fef2f2;
+	border-color: #fecaca;
+	border-left-color: #dc2626;
+	color: #991b1b;
+}
+.pv-admin-wrap .notice-dismiss {
+	top: 50%;
+	right: 8px;
+	transform: translateY(-50%);
+	padding: 6px;
+}
+.pv-admin-wrap .notice-dismiss::before {
+	color: currentColor;
+	opacity: 0.65;
+}
+.pv-admin-wrap .notice-dismiss:hover::before {
+	opacity: 1;
+}
+@keyframes pvNoticeSlideIn {
+	from {
+		opacity: 0;
+		transform: translateY(-4px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
 /* Footer Action Bar */
 .pv-footer-bar {
 	display: flex;

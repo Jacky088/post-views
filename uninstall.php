@@ -64,6 +64,8 @@ if ( ! function_exists( 'postviews_uninstall_site' ) ) {
 
 		if ( function_exists( 'wp_cache_flush_group' ) ) {
 			wp_cache_flush_group( 'post-views' );
+			wp_cache_flush_group( 'post-views-buffer' );
+			wp_cache_flush_group( 'post-views-rate' );
 		}
 
 		// The core helper rather than a DELETE against $wpdb->postmeta: it does
@@ -71,6 +73,7 @@ if ( ! function_exists( 'postviews_uninstall_site' ) ) {
 		delete_post_meta_by_key( 'views' );
 		delete_post_meta_by_key( 'views_offset' );
 		delete_post_meta_by_key( 'views_multiplier' );
+		delete_post_meta_by_key( '_postviews_word_count' );
 	}
 }
 

@@ -3,7 +3,7 @@
  * Plugin Name: Post Views
  * Plugin URI: https://github.com/Jacky088/post-views
  * Description: 统计并展示文章/页面的浏览次数。
- * Version: 2.1.1
+ * Version: 2.1.2
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Author: 木木
@@ -23,7 +23,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 
 // Version.
-define( 'WP_POSTVIEWS_VERSION', '2.1.1' );
+define( 'WP_POSTVIEWS_VERSION', '2.1.2' );
 define( 'WP_POSTVIEWS_MAIN_FILE', __FILE__ );
 
 // Block WordPress.org update checks for this plugin. Sites that install it
@@ -105,6 +105,7 @@ function postviews_activate( $network_wide ) {
 			switch_to_blog( (int) $site_id );
 			PostViews_Options::install();
 			PostViews_Stats::create_table();
+			postviews_schedule_events();
 			restore_current_blog();
 		}
 
@@ -113,4 +114,19 @@ function postviews_activate( $network_wide ) {
 
 	PostViews_Options::install();
 	PostViews_Stats::create_table();
+	postviews_schedule_events();
+}
+
+/**
+ * Schedule plugin cron events if not already scheduled.
+ *
+ * @return void
+ */
+function postviews_schedule_events() {
+	if ( ! wp_next_scheduled( 'postviews_daily_prune' ) ) {
+		wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', 'postviews_daily_prune' );
+	}
+	if ( ! wp_next_scheduled( 'postviews_flush_buffer_event' ) ) {
+		wp_schedule_event( time() + 60, 'hourly', 'postviews_flush_buffer_event' );
+	}
 }

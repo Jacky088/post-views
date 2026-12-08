@@ -42,7 +42,7 @@ class PostViews_Stats {
 	public static function init() {
 		// Daily cleanup cron job for stats older than 35 days.
 		add_action( 'postviews_daily_prune', array( __CLASS__, 'prune_old_stats' ) );
-		if ( ! wp_next_scheduled( 'postviews_daily_prune' ) ) {
+		if ( is_admin() && ! wp_next_scheduled( 'postviews_daily_prune' ) ) {
 			wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', 'postviews_daily_prune' );
 		}
 	}
@@ -128,6 +128,52 @@ class PostViews_Stats {
 	}
 
 	/**
+	 * Atomically record views for multiple posts in a single SQL statement.
+	 *
+	 * @param array $items Map of post_id => views_count.
+	 * @return void
+	 */
+	public static function record_views_batch( $items ) {
+		global $wpdb;
+
+		if ( empty( $items ) || ! is_array( $items ) ) {
+			return;
+		}
+
+		$table_name   = self::get_table_name();
+		$today        = current_time( 'Y-m-d' );
+		$placeholders = array();
+		$values       = array();
+
+		foreach ( $items as $post_id => $views ) {
+			$post_id = (int) $post_id;
+			$views   = (int) $views;
+			if ( $post_id <= 0 || $views <= 0 ) {
+				continue;
+			}
+			$placeholders[] = '(%d, %s, %d)';
+			$values[]       = $post_id;
+			$values[]       = $today;
+			$values[]       = $views;
+		}
+
+		if ( empty( $placeholders ) ) {
+			return;
+		}
+
+		$values_sql = implode( ', ', $placeholders );
+
+		$wpdb->query(
+			$wpdb->prepare(
+				"INSERT INTO {$table_name} (post_id, view_date, views)
+				VALUES {$values_sql}
+				ON DUPLICATE KEY UPDATE views = views + VALUES(views)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+				...$values
+			)
+		);
+	}
+
+	/**
 	 * Get the date threshold for a given period.
 	 *
 	 * @param string $period 'today', 'week', 'month', or 'all'.
@@ -181,9 +227,11 @@ class PostViews_Stats {
 
 		$where_type = '';
 		if ( ! empty( $args['post_type'] ) && 'any' !== $args['post_type'] ) {
-			$post_types   = (array) $args['post_type'];
-			$placeholders = implode( ',', array_fill( 0, count( $post_types ), '%s' ) );
-			$where_type   = $wpdb->prepare( "AND p.post_type IN ({$placeholders})", ...$post_types ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$post_types = array_values( array_filter( array_map( 'sanitize_key', (array) $args['post_type'] ) ) );
+			if ( ! empty( $post_types ) ) {
+				$placeholders = implode( ',', array_fill( 0, count( $post_types ), '%s' ) );
+				$where_type   = $wpdb->prepare( "AND p.post_type IN ({$placeholders})", ...$post_types ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			}
 		}
 
 		$sql = $wpdb->prepare(
@@ -212,6 +260,7 @@ class PostViews_Stats {
 	public static function prune_old_stats( $days = 35 ) {
 		global $wpdb;
 
+		$days       = max( 1, (int) $days );
 		$table_name = self::get_table_name();
 		$threshold  = gmdate( 'Y-m-d', strtotime( "-{$days} days", strtotime( current_time( 'Y-m-d' ) ) ) );
 
@@ -293,9 +342,11 @@ class PostViews_Stats {
 		}
 
 		if ( ! empty( $post_type ) && 'any' !== $post_type ) {
-			$post_types   = (array) $post_type;
-			$placeholders = implode( ',', array_fill( 0, count( $post_types ), '%s' ) );
-			$where_type   = $wpdb->prepare( "AND p.post_type IN ({$placeholders})", ...$post_types ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$post_types = array_values( array_filter( array_map( 'sanitize_key', (array) $post_type ) ) );
+			if ( ! empty( $post_types ) ) {
+				$placeholders = implode( ',', array_fill( 0, count( $post_types ), '%s' ) );
+				$where_type   = $wpdb->prepare( "AND p.post_type IN ({$placeholders})", ...$post_types ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			}
 		}
 
 		if ( 'all' === $period ) {
@@ -330,7 +381,18 @@ class PostViews_Stats {
 			$rows = $wpdb->get_results( $sql ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 		}
 
-		$results = array();
+		$results  = array();
+		$post_ids = array();
+		foreach ( (array) $rows as $row ) {
+			$pid = (int) $row->post_id;
+			if ( $pid > 0 ) {
+				$post_ids[] = $pid;
+			}
+		}
+
+		if ( ! empty( $post_ids ) ) {
+			_prime_post_caches( $post_ids, false, true );
+		}
 
 		foreach ( (array) $rows as $row ) {
 			$pid  = (int) $row->post_id;

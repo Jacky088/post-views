@@ -2,7 +2,7 @@
 # This file is distributed under the GPLv2 or later.
 msgid ""
 msgstr ""
-"Project-Id-Version: Post Views 2.1.1\n"
+"Project-Id-Version: Post Views 2.1.2\n"
 "Report-Msgid-Bugs-To: https://github.com/Jacky088/post-views\n"
 "POT-Creation-Date: 2026-10-21 01:22+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"

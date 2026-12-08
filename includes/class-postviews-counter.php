@@ -18,6 +18,23 @@ defined( 'ABSPATH' ) || exit;
 class PostViews_Counter {
 
 	/**
+	 * Object cache group for buffered view increments.
+	 *
+	 * Kept separate from 'post-views' so flushing listing caches on save_post
+	 * or option updates never discards pending buffered hits.
+	 *
+	 * @var string
+	 */
+	const BUFFER_CACHE_GROUP = 'post-views-buffer';
+
+	/**
+	 * Object cache group for per-IP rate limiting.
+	 *
+	 * @var string
+	 */
+	const RATE_CACHE_GROUP = 'post-views-rate';
+
+	/**
 	 * Hook registration.
 	 *
 	 * @return void
@@ -31,7 +48,7 @@ class PostViews_Counter {
 
 		// High-concurrency buffer flush cron.
 		add_action( 'postviews_flush_buffer_event', array( __CLASS__, 'flush_buffer' ) );
-		if ( ! wp_next_scheduled( 'postviews_flush_buffer_event' ) ) {
+		if ( is_admin() && ! wp_next_scheduled( 'postviews_flush_buffer_event' ) ) {
 			wp_schedule_event( time() + 60, 'hourly', 'postviews_flush_buffer_event' );
 		}
 		add_action( 'admin_post_postviews_flush_buffer', array( __CLASS__, 'handle_admin_flush_buffer' ) );
@@ -307,6 +324,7 @@ class PostViews_Counter {
 			array(
 				'admin_ajax_url' => admin_url( 'admin-ajax.php' ),
 				'rest_url'       => esc_url_raw( rest_url( 'post-views/v1/hit' ) ),
+				'views_url'      => esc_url_raw( rest_url( 'post-views/v1/views' ) ),
 				'nonce'          => wp_create_nonce( 'wp_postviews_nonce' ),
 				'post_id'        => (int) $post->ID,
 				'count_mode'     => PostViews_Options::get_int( 'count_mode' ),
@@ -400,17 +418,24 @@ class PostViews_Counter {
 	 * @return string
 	 */
 	protected static function get_client_ip() {
-		$candidates = array(
-			'HTTP_CF_CONNECTING_IP',
-			'HTTP_CLIENT_IP',
-			'HTTP_X_REAL_IP',
-			'HTTP_X_FORWARDED_FOR',
-			'HTTP_X_FORWARDED',
-			'HTTP_X_CLUSTER_CLIENT_IP',
-			'HTTP_FORWARDED_FOR',
-			'HTTP_FORWARDED',
-			'REMOTE_ADDR',
+		$trust_proxy = (bool) apply_filters(
+			'postviews_trust_proxy_headers',
+			1 === PostViews_Options::get_int( 'trust_proxy_headers' )
 		);
+
+		$candidates = $trust_proxy
+			? array(
+				'HTTP_CF_CONNECTING_IP',
+				'HTTP_CLIENT_IP',
+				'HTTP_X_REAL_IP',
+				'HTTP_X_FORWARDED_FOR',
+				'HTTP_X_FORWARDED',
+				'HTTP_X_CLUSTER_CLIENT_IP',
+				'HTTP_FORWARDED_FOR',
+				'HTTP_FORWARDED',
+				'REMOTE_ADDR',
+			)
+			: array( 'REMOTE_ADDR' );
 
 		$found = '';
 		foreach ( $candidates as $key ) {
@@ -462,7 +487,7 @@ class PostViews_Counter {
 		$now = time();
 
 		if ( wp_using_ext_object_cache() ) {
-			return (bool) wp_cache_add( 'postviews_rate_' . $key, $now, 'post-views', $seconds );
+			return (bool) wp_cache_add( 'postviews_rate_' . $key, $now, self::RATE_CACHE_GROUP, $seconds );
 		}
 
 		$bucket = get_transient( 'postviews_rate_bucket' );
@@ -479,6 +504,11 @@ class PostViews_Counter {
 		$allowed = ! isset( $bucket[ $key ] );
 
 		if ( $allowed ) {
+			// Cap the fallback option bucket so traffic spikes cannot bloat wp_options.
+			if ( count( $bucket ) >= 2000 ) {
+				asort( $bucket, SORT_NUMERIC );
+				$bucket = array_slice( $bucket, -1500, null, true );
+			}
 			$bucket[ $key ] = $now + $seconds;
 		}
 
@@ -563,27 +593,27 @@ class PostViews_Counter {
 		$post_id    = (int) $post_id;
 		$buffer_key = 'postviews_buffer_' . $post_id;
 
-		if ( ! wp_cache_add( $buffer_key, 1, 'post-views', HOUR_IN_SECONDS ) ) {
-			wp_cache_incr( $buffer_key, 1, 'post-views' );
+		if ( ! wp_cache_add( $buffer_key, 1, self::BUFFER_CACHE_GROUP, HOUR_IN_SECONDS ) ) {
+			wp_cache_incr( $buffer_key, 1, self::BUFFER_CACHE_GROUP );
 		}
 
 		// A single running total makes the threshold check one cache read rather
 		// than one per post with pending hits.
-		if ( ! wp_cache_add( 'postviews_buffer_total', 1, 'post-views', HOUR_IN_SECONDS ) ) {
-			wp_cache_incr( 'postviews_buffer_total', 1, 'post-views' );
+		if ( ! wp_cache_add( 'postviews_buffer_total', 1, self::BUFFER_CACHE_GROUP, HOUR_IN_SECONDS ) ) {
+			wp_cache_incr( 'postviews_buffer_total', 1, self::BUFFER_CACHE_GROUP );
 		}
 
-		$ids = wp_cache_get( 'postviews_buffer_ids', 'post-views' );
+		$ids = wp_cache_get( 'postviews_buffer_ids', self::BUFFER_CACHE_GROUP );
 		if ( ! is_array( $ids ) ) {
 			$ids = array();
 		}
 
 		if ( ! in_array( $post_id, $ids, true ) ) {
 			$ids[] = $post_id;
-			wp_cache_set( 'postviews_buffer_ids', $ids, 'post-views', HOUR_IN_SECONDS );
+			wp_cache_set( 'postviews_buffer_ids', $ids, self::BUFFER_CACHE_GROUP, HOUR_IN_SECONDS );
 		}
 
-		$current   = (int) get_post_meta( $post_id, 'views', true ) + (int) wp_cache_get( $buffer_key, 'post-views' );
+		$current   = (int) get_post_meta( $post_id, 'views', true ) + (int) wp_cache_get( $buffer_key, self::BUFFER_CACHE_GROUP );
 		$threshold = max( 10, PostViews_Options::get_int( 'buffer_threshold', 50 ) );
 
 		if ( self::get_buffered_count() >= $threshold ) {
@@ -600,69 +630,81 @@ class PostViews_Counter {
 	 * @return int Total flushed view counts.
 	 */
 	public static function flush_buffer() {
-		$ids = wp_cache_get( 'postviews_buffer_ids', 'post-views' );
-		if ( empty( $ids ) || ! is_array( $ids ) ) {
-			wp_cache_delete( 'postviews_buffer_ids', 'post-views' );
+		if ( ! wp_cache_add( 'postviews_flush_lock', 1, self::BUFFER_CACHE_GROUP, 30 ) ) {
 			return 0;
 		}
 
-		// Detach the list first so hits arriving during the flush start a new one.
-		wp_cache_delete( 'postviews_buffer_ids', 'post-views' );
-
-		global $wpdb;
-		$total_flushed = 0;
-
-		foreach ( $ids as $post_id ) {
-			$post_id    = (int) $post_id;
-			$buffer_key = 'postviews_buffer_' . $post_id;
-
-			if ( $post_id <= 0 ) {
-				wp_cache_delete( $buffer_key, 'post-views' );
-				continue;
+		try {
+			$ids = wp_cache_get( 'postviews_buffer_ids', self::BUFFER_CACHE_GROUP );
+			if ( empty( $ids ) || ! is_array( $ids ) ) {
+				wp_cache_delete( 'postviews_buffer_ids', self::BUFFER_CACHE_GROUP );
+				return 0;
 			}
 
-			$hits = (int) wp_cache_get( $buffer_key, 'post-views' );
+			// Detach the list first so hits arriving during the flush start a new one.
+			wp_cache_delete( 'postviews_buffer_ids', self::BUFFER_CACHE_GROUP );
 
-			if ( $hits > 0 && false === wp_cache_decr( $buffer_key, $hits, 'post-views' ) ) {
-				wp_cache_delete( $buffer_key, 'post-views' );
-			}
+			global $wpdb;
+			$total_flushed = 0;
+			$batch_stats   = array();
 
-			if ( $hits <= 0 ) {
-				continue;
-			}
+			foreach ( $ids as $post_id ) {
+				$post_id    = (int) $post_id;
+				$buffer_key = 'postviews_buffer_' . $post_id;
 
-			$updated = $wpdb->query(
-				$wpdb->prepare(
-					"UPDATE {$wpdb->postmeta} SET meta_value = meta_value + %d WHERE post_id = %d AND meta_key = 'views'",
-					$hits,
-					$post_id
-				)
-			);
-
-			if ( ! $updated ) {
-				if ( ! add_post_meta( $post_id, 'views', $hits, true ) ) {
-					$wpdb->query(
-						$wpdb->prepare(
-							"UPDATE {$wpdb->postmeta} SET meta_value = meta_value + %d WHERE post_id = %d AND meta_key = 'views'",
-							$hits,
-							$post_id
-						)
-					);
+				if ( $post_id <= 0 ) {
+					wp_cache_delete( $buffer_key, self::BUFFER_CACHE_GROUP );
+					continue;
 				}
+
+				$hits = (int) wp_cache_get( $buffer_key, self::BUFFER_CACHE_GROUP );
+
+				if ( $hits > 0 && false === wp_cache_decr( $buffer_key, $hits, self::BUFFER_CACHE_GROUP ) ) {
+					wp_cache_delete( $buffer_key, self::BUFFER_CACHE_GROUP );
+				}
+
+				if ( $hits <= 0 ) {
+					continue;
+				}
+
+				$updated = $wpdb->query(
+					$wpdb->prepare(
+						"UPDATE {$wpdb->postmeta} SET meta_value = meta_value + %d WHERE post_id = %d AND meta_key = 'views'",
+						$hits,
+						$post_id
+					)
+				);
+
+				if ( ! $updated ) {
+					if ( ! add_post_meta( $post_id, 'views', $hits, true ) ) {
+						$wpdb->query(
+							$wpdb->prepare(
+								"UPDATE {$wpdb->postmeta} SET meta_value = meta_value + %d WHERE post_id = %d AND meta_key = 'views'",
+								$hits,
+								$post_id
+							)
+						);
+					}
+				}
+
+				wp_cache_delete( $post_id, 'post_meta' );
+
+				$batch_stats[ $post_id ] = $hits;
+				$total_flushed          += $hits;
 			}
 
-			wp_cache_delete( $post_id, 'post_meta' );
+			if ( ! empty( $batch_stats ) ) {
+				PostViews_Stats::record_views_batch( $batch_stats );
+			}
 
-			PostViews_Stats::record_views( $post_id, $hits );
+			if ( $total_flushed > 0 ) {
+				wp_cache_decr( 'postviews_buffer_total', $total_flushed, self::BUFFER_CACHE_GROUP );
+			}
 
-			$total_flushed += $hits;
+			return $total_flushed;
+		} finally {
+			wp_cache_delete( 'postviews_flush_lock', self::BUFFER_CACHE_GROUP );
 		}
-
-		if ( $total_flushed > 0 ) {
-			wp_cache_decr( 'postviews_buffer_total', $total_flushed, 'post-views' );
-		}
-
-		return $total_flushed;
 	}
 
 	/**
@@ -671,7 +713,7 @@ class PostViews_Counter {
 	 * @return int
 	 */
 	public static function get_buffered_count() {
-		return (int) wp_cache_get( 'postviews_buffer_total', 'post-views' );
+		return (int) wp_cache_get( 'postviews_buffer_total', self::BUFFER_CACHE_GROUP );
 	}
 
 	/**
@@ -703,8 +745,70 @@ class PostViews_Counter {
 				'methods'             => array( 'POST' ),
 				'callback'            => array( __CLASS__, 'rest_hit' ),
 				'permission_callback' => '__return_true',
+				'args'                => array(
+					'post_id' => array(
+						'required'          => true,
+						'type'              => 'integer',
+						'sanitize_callback' => 'absint',
+						'validate_callback' => static function ( $param ) {
+							return is_numeric( $param ) && (int) $param > 0;
+						},
+					),
+				),
 			)
 		);
+
+		register_rest_route(
+			'post-views/v1',
+			'/views',
+			array(
+				'methods'             => array( 'GET' ),
+				'callback'            => array( __CLASS__, 'rest_get_views' ),
+				'permission_callback' => '__return_true',
+				'args'                => array(
+					'post_id' => array(
+						'required'          => true,
+						'type'              => 'integer',
+						'sanitize_callback' => 'absint',
+						'validate_callback' => static function ( $param ) {
+							return is_numeric( $param ) && (int) $param > 0;
+						},
+					),
+				),
+			)
+		);
+	}
+
+	/**
+	 * Read-only REST API callback returning the latest display view count.
+	 *
+	 * Used by cached pages when UV deduplication skips POST /hit or when
+	 * dwell/scroll thresholds delay counting, so visitors always see fresh
+	 * numbers without incrementing the counter.
+	 *
+	 * @param WP_REST_Request $request Request object.
+	 * @return WP_REST_Response
+	 */
+	public static function rest_get_views( $request ) {
+		$post_id = (int) $request->get_param( 'post_id' );
+		if ( $post_id <= 0 ) {
+			return new WP_REST_Response( array( 'error' => 'invalid_id' ), 400 );
+		}
+
+		$post = get_post( $post_id );
+		if ( ! $post instanceof WP_Post || ! is_post_status_viewable( $post->post_status ) ) {
+			return new WP_REST_Response( array( 'error' => 'unviewable' ), 403 );
+		}
+
+		$views = PostViews_Display::get_display_views( $post_id );
+		if ( 1 === PostViews_Options::get_int( 'enable_buffer' ) && wp_using_ext_object_cache() ) {
+			$views += (int) wp_cache_get( 'postviews_buffer_' . $post_id, self::BUFFER_CACHE_GROUP );
+		}
+
+		$response = new WP_REST_Response( array( 'views' => $views ), 200 );
+		$response->header( 'Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0' );
+
+		return $response;
 	}
 
 	/**

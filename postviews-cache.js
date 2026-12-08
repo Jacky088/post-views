@@ -16,6 +16,7 @@
 	var dwellTime = parseInt( viewsCacheL10n.dwell_time, 10 ) || 0;
 	var scrollDepth = parseInt( viewsCacheL10n.scroll_depth, 10 ) || 0;
 	var isUvMode = parseInt( viewsCacheL10n.count_mode, 10 ) === 1;
+	var uvSkipped = false;
 
 	// UV (Unique Visitor) deduplication: 24h per post.
 	if ( isUvMode ) {
@@ -24,7 +25,7 @@
 			var lastVisit = localStorage.getItem( uvKey );
 			var now = Date.now();
 			if ( lastVisit && ( now - parseInt( lastVisit, 10 ) ) < 86400000 ) {
-				return;
+				uvSkipped = true;
 			}
 		} catch ( e ) {
 			// localStorage unavailable in private mode or restricted iframe; proceed.
@@ -99,7 +100,7 @@
 		var formatted = views.toLocaleString();
 		var rounded = roundNumber( views );
 
-		var wrappers = document.querySelectorAll( '.pv-positioned-wrapper[data-postviews-id="' + postId + '"], .pv-positioned-wrapper' );
+		var wrappers = document.querySelectorAll( '.pv-positioned-wrapper[data-postviews-id="' + postId + '"]' );
 		wrappers.forEach( function( wrapper ) {
 			if ( wrapper.classList.contains( 'pv-mode-stats' ) || ( wrapper.getAttribute( 'data-pv-mode' ) && wrapper.getAttribute( 'data-pv-mode' ).indexOf( 'stats_' ) === 0 ) ) {
 				return;
@@ -115,11 +116,13 @@
 			} );
 			wrapper.querySelectorAll( '.pv-minimal-line .pv-text' ).forEach( function( el ) {
 				var metaEl = el.querySelector( '.pv-reading-meta' );
-				var metaHtml = metaEl ? metaEl.outerHTML : '';
 				var suffix = el.textContent.replace( /^[\d,\.]+\s*/, '' );
 				if ( metaEl ) {
 					var baseSuffix = suffix.replace( metaEl.textContent, '' ).trim();
-					el.innerHTML = formatted + ( baseSuffix ? ' ' + baseSuffix : '' ) + metaHtml;
+					var newText = formatted + ( baseSuffix ? ' ' + baseSuffix : '' );
+					el.textContent = '';
+					el.appendChild( document.createTextNode( newText ) );
+					el.appendChild( metaEl );
 				} else {
 					el.textContent = formatted + ( suffix ? ' ' + suffix : '' );
 				}
@@ -137,6 +140,32 @@
 				},
 			} )
 		);
+	}
+
+	function syncLatestViews() {
+		if ( ! viewsCacheL10n.views_url ) {
+			return;
+		}
+		var sep = viewsCacheL10n.views_url.indexOf( '?' ) !== -1 ? '&' : '?';
+		var url = viewsCacheL10n.views_url + sep + 'post_id=' + encodeURIComponent( postId );
+
+		fetch( url, {
+			method: 'GET',
+			credentials: 'same-origin',
+			cache: 'no-store',
+		} )
+			.then( function( response ) {
+				return response.json();
+			} )
+			.then( function( data ) {
+				if ( data && typeof data.views !== 'undefined' ) {
+					var views = parseInt( data.views, 10 ) || 0;
+					if ( views > 0 ) {
+						updateDOM( views );
+					}
+				}
+			} )
+			.catch( function() {} );
 	}
 
 	function sendHit() {
@@ -207,7 +236,7 @@
 	}
 
 	// 1. Dwell time timer.
-	if ( dwellTime > 0 ) {
+	if ( ! uvSkipped && dwellTime > 0 ) {
 		setTimeout( function () {
 			dwellSatisfied = true;
 			maybeTriggerHit();
@@ -215,7 +244,7 @@
 	}
 
 	// 2. Scroll depth listener.
-	if ( scrollDepth > 0 ) {
+	if ( ! uvSkipped && scrollDepth > 0 ) {
 		function onScroll() {
 			var docHeight = document.documentElement.scrollHeight - window.innerHeight;
 			if ( docHeight <= 0 ) {
@@ -238,7 +267,7 @@
 
 	// Initial real-time alignment with bottom card if page was rendered from cache
 	function syncInitial() {
-		var wrapper = document.querySelector( '.pv-positioned-wrapper[data-postviews-id="' + postId + '"], .pv-positioned-wrapper' );
+		var wrapper = document.querySelector( '.pv-positioned-wrapper[data-postviews-id="' + postId + '"]' );
 		if ( ! wrapper ) {
 			return;
 		}
@@ -264,6 +293,17 @@
 		document.addEventListener( 'DOMContentLoaded', syncInitial );
 	} else {
 		syncInitial();
+	}
+
+	// On cached pages, sync the latest count immediately if UV skipped POST /hit
+	// or if dwell/scroll thresholds will delay the POST /hit request.
+	if ( uvSkipped ) {
+		syncLatestViews();
+		return;
+	}
+
+	if ( dwellTime > 0 || scrollDepth > 0 ) {
+		syncLatestViews();
 	}
 
 	// If neither dwell time nor scroll depth was specified, trigger immediately.
